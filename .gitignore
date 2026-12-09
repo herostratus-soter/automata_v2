@@ -1,0 +1,44 @@
+# Credenciales y configuraciones privadas locales
+.env
+.env.*
+!.env.example
+config_local.py
+
+# Salidas, staging, archivos temporales y logs (por si se apuntan dentro del repo)
+work_automata_v2/
+staging*/
+tmp/
+temp/
+temp_segmentos/
+output/
+salida_*/
+logs/
+*.log
+*.tmp.*
+estado_lote.json
+_estado_carpeta.json
+preliminar_inventario.json
+batch_state.json
+
+# Documentos, planillas generadas y multimedia
+*.xlsx
+*.ods
+!work_automata_v2/ARCHIVO_2026-09/reglas.ods
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.webp
+*.tif
+*.tiff
+*.doc
+*.docx
+
+# Python / tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+config.py
