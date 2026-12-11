@@ -37,6 +37,7 @@ VERIFICACIÓN DE NOMBRE, reglas en este orden:
 3. Si el nombre encontrado comparte como máximo un apellido o nombre en común con el del sujeto -> NO.
 
 Responde únicamente usando la herramienta estructurada indicada, sin saludos ni texto adicional.
+Devuelve EXACTAMENTE las claves del esquema; no agregues campos adicionales como "comentario", "req1" ni similares.
 Además, incluye "razon_clasificacion": una explicación breve (máximo 15 palabras) de por qué elegiste ese tipo de documento y no otro parecido.
 Incluye "fiabilidad": un número de 0.0 a 1.0 que indica qué tan seguro estás de la clasificación (1.0 = certeza total, 0.0 = pura conjetura).
 
@@ -63,6 +64,7 @@ VERIFICACIÓN DE NOMBRE, reglas en este orden:
 3. Si el nombre encontrado comparte como máximo un apellido o nombre en común con el del sujeto -> NO.
 
 Responde únicamente usando la herramienta estructurada indicada, sin saludos ni texto adicional.
+Devuelve EXACTAMENTE las claves del esquema; no agregues campos adicionales como "comentario", "req1" ni similares.
 Además, incluye "razon_clasificacion": una explicación breve (máximo 15 palabras).
 Incluye "fiabilidad": un número de 0.0 a 1.0 que indica qué tan seguro estás de la clasificación.
 
@@ -76,6 +78,7 @@ Opciones válidas para este segmento (tipo sugerido + fallback "otros"):
 
 CONTEXTO_REQUISITOS = """Eres un evaluador determinista de requisitos documentales.
 Ya se clasificó este documento en el paso 1. Ahora evalúa ÚNICAMENTE los requisitos indicados en el paso 2, siguiendo estrictamente el formato esperado de cada uno.
+Usa como claves EXACTAMENTE los id_requisito listados (por ejemplo "otros_comentario"); nunca uses etiquetas como "req1", "req2" ni agregues campos como "comentario".
 Devuelve exactamente los campos indicados, sin agregar ni omitir ninguno. No devuelvas null a menos que el dato realmente no exista o no sea legible en el documento.
 Responde únicamente usando la herramienta estructurada indicada, sin texto adicional.
 
@@ -148,22 +151,29 @@ def reqs_por_tipo(ruta_ods: Path | str, tipo_documento: str, hoja: str = "Hoja 1
 
 
 def ods_string(ruta_ods: Path | str, hoja: str = "Hoja 1") -> str:
+    """Catálogo de tipos para clasificación (solo id, tipo y descripción).
+
+    No incluye requisitos: se evalúan en el Paso 2 con sus propios id_requisito.
+    Incluirlos en el Paso 1 induce al modelo a copiar etiquetas como "req1" o
+    "comentario" como claves del JSON de clasificación.
+    """
     cat = leer_catalogo_estructurado(ruta_ods, hoja)
     bloques = []
     for id_doc in sorted(cat):
         info = cat[id_doc]
-        bloque = (
+        bloques.append(
             f'id_documento {id_doc} — tipo_documento: "{info["documento"]}"\n'
             f'Descripción: {info["descripcion"]}'
         )
-        for j, req in enumerate(info["reqs"], start=1):
-            bloque += f"\nreq{j}: {req['descripcion']} -> formato esperado: {req['output']}"
-        bloques.append(bloque)
     return "\n\n".join(bloques)
 
 
 def ods_fila_con_otros_string(ruta_ods: Path | str, id_o_tipo: int | str, hoja: str = "Hoja 1") -> str:
-    """Construye bloque heurístico incluyendo el tipo sugerido Y SIEMPRE 'otros' para evitar mismatch de ID (ej. 4_otros.json)."""
+    """Bloque heurístico (tipo sugerido + 'otros') solo con id, tipo y descripción.
+
+    Igual que ``ods_string``, excluye requisitos para no contaminar el Paso 1
+    con etiquetas tipo ``req1`` o la palabra ``comentario``.
+    """
     cat = leer_catalogo_estructurado(ruta_ods, hoja)
     mapa = {info["documento"]: id_doc for id_doc, info in cat.items()}
 
@@ -184,13 +194,10 @@ def ods_fila_con_otros_string(ruta_ods: Path | str, id_o_tipo: int | str, hoja: 
     bloques = []
     for id_doc in ids_mostrar:
         info = cat[id_doc]
-        bloque = (
+        bloques.append(
             f'id_documento {id_doc} — tipo_documento: "{info["documento"]}"\n'
             f'Descripción: {info["descripcion"]}'
         )
-        for j, req in enumerate(info["reqs"], start=1):
-            bloque += f"\nreq{j}: {req['descripcion']} -> formato esperado: {req['output']}"
-        bloques.append(bloque)
     return "\n\n".join(bloques)
 
 

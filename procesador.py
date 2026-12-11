@@ -17,6 +17,7 @@ import json
 import logging
 import threading
 import time
+import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -41,8 +42,10 @@ from automata_v2.catalogo import (
 )
 from automata_v2.clientes_ia import (
     ClienteAnthropicHaiku,
+    ClienteIA,
     calcular_costo_usd,
     cargar_estado_batch,
+    crear_cliente_ia,
     guardar_estado_batch,
 )
 from automata_v2.config import ConfigSistema
@@ -63,24 +66,61 @@ def _persona_log(exp: dict[str, Any]) -> str:
     return exp.get("nombre_sujeto") or exp.get("carpeta_nombre_original") or exp.get("expediente_key") or ""
 
 
+def _unidad_requiere_vision_local(unidad: dict[str, Any], cfg: ConfigSistema) -> bool:
+    modo = cfg.local_modo_pdf
+    mime = str(unidad.get("tipo_mime_envio") or "")
+    if mime.startswith("image/"):
+        return True
+    if mime != "application/pdf" or modo == "texto":
+        return False
+    if modo in ("imagen", "completo"):
+        return True
+    paginas = int(unidad.get("paginas", unidad.get("total_paginas_origen", 0)) or 0)
+    con_texto = unidad.get("paginas_con_texto")
+    if con_texto is None:
+        return True
+    return int(con_texto or 0) < paginas
+
+
+def _limpiar_cache_local(cliente: ClienteIA, cfg: ConfigSistema) -> None:
+    if cfg.proveedor_ia == "local" and hasattr(cliente, "limpiar_cache_expediente"):
+        cliente.limpiar_cache_expediente()
+
+
 # -------------------------- GUARDADO SEGURO DE JSONs DE SALIDA --------------------------
+
+TERMINOS_EVIDENCIA_EXCLUIDA = {"lista", "índice", "checklist", "control", "tabla", "casilla", "cobertura"}
+# Términos inherentes a documentos legítimos de cada tipo: el certificado ARL muestra el
+# estado "EN COBERTURA", las pruebas psicotécnicas traen "TABLA DE HABILIDADES" y el formato
+# checklist es por definición una lista con casillas; escanearlos descartaría documentos reales.
+TERMINOS_EXENTOS_POR_TIPO = {
+    "checklist_documentos": set(TERMINOS_EVIDENCIA_EXCLUIDA),
+    "arl": {"cobertura"},
+    "pruebas_psicotecnicas": {"tabla", "casilla"},
+}
+
 
 def _validar_evidencia_clasificacion(
     resultado: dict[str, Any],
     unidad: dict[str, Any],
     exp: dict[str, Any],
 ) -> dict[str, Any]:
-    """Gate determinista: una clasificación solo cuenta si hay página, texto y documento real."""
+    """Gate determinista: una clasificación solo cuenta si hay página, texto y documento real.
+
+    Los términos de exclusión se evalúan solo sobre `texto_identificador` (la razón de
+    clasificación es una explicación del modelo, no evidencia del documento) y se omite
+    todo término inherente al tipo clasificado según `TERMINOS_EXENTOS_POR_TIPO`.
+    """
     texto = str(resultado.get("texto_identificador", "")).strip()
-    razon = str(resultado.get("razon_clasificacion", "")).lower()
     texto_bajo = texto.lower()
-    exclusion_terms = {"lista", "índice", "checklist", "control", "tabla", "casilla", "cobertura"}
+    tipo = str(resultado.get("tipo_documento", "") or "")
+    exclusion_terms = TERMINOS_EVIDENCIA_EXCLUIDA - TERMINOS_EXENTOS_POR_TIPO.get(tipo, set())
 
     if not resultado.get("evidencia_real", False):
         motivo = "evidencia_real=false"
     elif not texto:
         motivo = "texto_identificador vacío"
-    elif any(term in texto_bajo or term in razon for term in exclusion_terms):
+    elif any(term in texto_bajo for term in exclusion_terms):
         motivo = "evidencia excluida: lista/checklist/control"
     else:
         try:
@@ -121,6 +161,13 @@ def _validar_evidencia_clasificacion(
     return resultado
 
 
+def _normalizar_ciudad(valor: str) -> str:
+    """Estandariza campos *_ciudad a MAYÚSCULAS sin tildes (formato canónico del seguimiento)."""
+    nfd = unicodedata.normalize("NFD", valor)
+    sin_tildes = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
+    return sin_tildes.strip().upper()
+
+
 def guardar_json_resultado(
     resultado: dict[str, Any],
     carpeta_salida: Path,
@@ -133,6 +180,9 @@ def guardar_json_resultado(
     resultado["id_documento"] = id_canonico
     fiab = float(resultado.get("fiabilidad", 0.0) or 0.0)
     resultado["fiabilidad"] = max(0.0, min(1.0, fiab))
+    for clave, valor in list(resultado.items()):
+        if clave.endswith("_ciudad") and isinstance(valor, str) and valor.strip():
+            resultado[clave] = _normalizar_ciudad(valor)
 
     base = f"{id_canonico}_{tipo}"
     with lock:
@@ -247,7 +297,7 @@ def ciclo_unidad_dos_pasos(
     unidad: dict[str, Any],
     exp: dict[str, Any],
     cfg: ConfigSistema,
-    cliente: ClienteAnthropicHaiku,
+    cliente: ClienteIA,
     estado_carpeta: EstadoCarpeta,
     carpeta_salida: Path,
     lock_salida: threading.RLock,
@@ -263,6 +313,7 @@ def ciclo_unidad_dos_pasos(
     sistema_p1 = CONTEXTO_VERIFICADOR + ods_string(cfg.ruta_ods_reglas)
     schema_p1 = schema_clasificador(cfg.ruta_ods_reglas)
     effort_p1 = "low" if int(unidad.get("paginas", 1)) <= cfg.max_pags_thinking_low else "medium"
+    kwargs_unidad = {"unidad": unidad} if cfg.proveedor_ia == "local" else {}
 
     # PASO 1: Clasificación + identidad/nombre
     r1 = cliente.invocar_con_escalado_fiabilidad(
@@ -274,8 +325,10 @@ def ciclo_unidad_dos_pasos(
         effort_inicial=effort_p1,
         max_tokens=cfg.max_tokens_salida_clasif,
         log_context=log_context,
+        **kwargs_unidad,
     )
     resultado = dict(r1["json_obj"])
+    resultado["ia_validacion"] = {"paso1": dict(r1.get("validacion") or {})}
     costo_total = float(r1["costo_usd"])
     thinking_usado = r1["thinking_usado"]
 
@@ -305,8 +358,10 @@ def ciclo_unidad_dos_pasos(
             effort="medium",
             max_tokens=cfg.max_tokens_salida_reqs,
             log_context=log_context,
+            **kwargs_unidad,
         )
         resultado.update(r2["json_obj"])
+        resultado["ia_validacion"]["paso2"] = dict(r2.get("validacion") or {})
         costo_total += float(r2["costo_usd"])
 
     # Trazabilidad completa y de coordenadas globales para reconciliación 3-partes
@@ -352,7 +407,7 @@ def ciclo_segmento_dos_pasos(
     seg_info: dict[str, Any],
     exp: dict[str, Any],
     cfg: ConfigSistema,
-    cliente: ClienteAnthropicHaiku,
+    cliente: ClienteIA,
     estado_carpeta: EstadoCarpeta,
     carpeta_salida: Path,
     lock_salida: threading.RLock,
@@ -388,6 +443,7 @@ def ciclo_segmento_dos_pasos(
             log_context=log_context,
         )
         resultado = dict(r1["json_obj"])
+        resultado["ia_validacion"] = {"paso1": dict(r1.get("validacion") or {})}
         costo_total = float(r1["costo_usd"])
 
         if r1.get("escalado") and contador_escalados is not None:
@@ -417,6 +473,7 @@ def ciclo_segmento_dos_pasos(
                 log_context=log_context,
             )
             resultado.update(r2["json_obj"])
+            resultado["ia_validacion"]["paso2"] = dict(r2.get("validacion") or {})
             costo_total += float(r2["costo_usd"])
 
         g_ini = int(seg_info["rango_global_inicio"])
@@ -605,7 +662,7 @@ def reconciliar_subpartes_split(carpeta_salida: Path) -> dict[str, int]:
 def procesar_expediente(
     exp: dict[str, Any],
     cfg: ConfigSistema,
-    cliente: ClienteAnthropicHaiku,
+    cliente: ClienteIA,
     estado_lote: EstadoLote,
 ) -> dict[str, Any]:
     """Ejecuta primera pasada (dos pasos) + segunda pasada (compilados) + reconciliación sobre 1 expediente."""
@@ -648,8 +705,9 @@ def procesar_expediente(
     lock_contador = threading.Lock()
 
     # ── Primera Pasada (dos pasos por unidad) ──
+    hilos_ia = cfg.hilos_ia_efectivos
     if pendientes:
-        with ThreadPoolExecutor(max_workers=min(cfg.hilos_ia, max(1, len(pendientes)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(hilos_ia, max(1, len(pendientes)))) as pool:
             futs = {
                 pool.submit(
                     ciclo_unidad_dos_pasos,
@@ -700,6 +758,7 @@ def procesar_expediente(
                 effort="medium",
                 max_tokens=cfg.max_tokens_salida_segmentador,
                 log_context=f"{_persona_log(exp)} | compilado {u_comp.get('unidad_id', '')}",
+                **({"unidad": u_comp} if cfg.proveedor_ia == "local" else {}),
             )
             costo_exp += float(r_seg["costo_usd"])
             segmentos = r_seg["json_obj"].get("segmentos", [])
@@ -724,7 +783,7 @@ def procesar_expediente(
     segs_pend = ec.segmentos_pendientes_verificacion(unidades_inv)
     fallos_seg = 0
     if segs_pend:
-        with ThreadPoolExecutor(max_workers=min(cfg.hilos_ia, max(1, len(segs_pend)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(hilos_ia, max(1, len(segs_pend)))) as pool:
             futs_seg = {
                 pool.submit(
                     ciclo_segmento_dos_pasos,
@@ -805,6 +864,7 @@ def procesar_expediente(
         )
 
     generar_checklist_humano_carpeta(cfg, key, exp=exp)
+    _limpiar_cache_local(cliente, cfg)
 
     return {"expediente_key": key, "estado": estado_lote.datos.get(key, {}).get("estado"), "costo_usd": costo_exp}
 
@@ -845,7 +905,14 @@ def ejecutar_lote_sync(
     if int(cfg.max_carpetas or 0) > 0 and not solo_carpeta:
         claves = claves[: cfg.max_carpetas]
 
-    cliente = ClienteAnthropicHaiku(cfg)
+    cliente = crear_cliente_ia(cfg)
+    requiere_vision = any(
+        _unidad_requiere_vision_local(u, cfg)
+        for k in claves
+        for u in expedientes[k].get("unidades_ia", [])
+    )
+    if cfg.proveedor_ia == "local":
+        cliente.preflight(requiere_imagenes=requiere_vision)
     resumen_exec = {
         "procesados": 0,
         "costo_usd_total": 0.0,
@@ -859,7 +926,10 @@ def ejecutar_lote_sync(
 
     for k in claves:
         exp = expedientes[k]
-        res = procesar_expediente(exp, cfg, cliente, estado_lote)
+        try:
+            res = procesar_expediente(exp, cfg, cliente, estado_lote)
+        finally:
+            _limpiar_cache_local(cliente, cfg)
         resumen_exec["procesados"] += 1
         resumen_exec["costo_usd_total"] += float(res.get("costo_usd", 0.0))
         resumen_exec["tokens_estimados_claude"] += sum(
@@ -1178,6 +1248,8 @@ def enviar_siguiente_oleada_batch(
     dry_run: bool = False,
     solo_carpeta: Path | None = None,
 ) -> dict[str, Any]:
+    if cfg.proveedor_ia == "local":
+        raise RuntimeError("Message Batches no existe en el proveedor local; usa 'procesar --modo sync'")
     cfg.asegurar_directorios()
     inventario = cargar_inventario(cfg)
     estado_lote = EstadoLote(cfg.ruta_salida_json)
@@ -1251,6 +1323,8 @@ def enviar_siguiente_oleada_batch(
 
 
 def recoger_oleada_batch(cfg: ConfigSistema, esperar: bool = False, intervalo_s: int = 30) -> dict[str, Any]:
+    if cfg.proveedor_ia == "local":
+        raise RuntimeError("Message Batches no existe en el proveedor local; usa 'procesar --modo sync'")
     cfg.asegurar_directorios()
     st_batch = cargar_estado_batch(cfg.ruta_batch_state)
     batch_id = st_batch.get("batch_id")

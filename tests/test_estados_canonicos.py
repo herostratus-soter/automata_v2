@@ -4,8 +4,43 @@ import json
 import logging
 from pathlib import Path
 
+import pytest
+
 from automata_v2.config import ConfigSistema
-from automata_v2.estado import EstadoCarpeta, EstadoLote, matriz_metodos_estados, reconciliar_checklists_y_estados
+from automata_v2.estado import (
+    EstadoCarpeta,
+    EstadoLote,
+    RespuestaInvalidaEstructuraIA,
+    matriz_metodos_estados,
+    reconciliar_checklists_y_estados,
+    reintentar,
+)
+
+
+def test_reintentar_no_repite_errores_de_estructura():
+    llamadas = []
+
+    @reintentar(max_intentos=5, base_espera=0.0)
+    def fallar():
+        llamadas.append(1)
+        raise RespuestaInvalidaEstructuraIA("JSON local inválido en <raíz>: campo extra")
+
+    with pytest.raises(RespuestaInvalidaEstructuraIA):
+        fallar()
+    assert len(llamadas) == 1
+
+
+def test_reintentar_si_repite_errores_transitorios():
+    llamadas = []
+
+    @reintentar(max_intentos=3, base_espera=0.0)
+    def fallar():
+        llamadas.append(1)
+        raise ConnectionError("connection reset")
+
+    with pytest.raises(ConnectionError):
+        fallar()
+    assert len(llamadas) == 3
 
 
 def test_normaliza_estados_legacy_canonicos(tmp_path: Path):

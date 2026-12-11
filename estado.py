@@ -146,6 +146,15 @@ class RespuestaInvalidaIA(RuntimeError):
     """Error transitorio cuando la IA devuelve JSON truncado, vacío o inválido."""
 
 
+class RespuestaInvalidaEstructuraIA(RespuestaInvalidaIA):
+    """JSON de la IA que no cumple el esquema (fallo determinista).
+
+    Con temperature=0.0 repetir la misma petición produce el mismo JSON; por
+    eso no se reintenta con backoff. El cliente local hace un único reintento
+    con un mensaje de corrección explícito antes de rendirse.
+    """
+
+
 _PATRONES_REINTENTABLES = (
     "429", "500", "502", "503", "504", "529",
     "rate_limit", "overloaded", "resource_exhausted",
@@ -165,6 +174,8 @@ _EXCEPCIONES_PERMANENTES = (
 
 
 def _es_reintentable(excepcion: Exception) -> bool:
+    if isinstance(excepcion, RespuestaInvalidaEstructuraIA):
+        return False
     if isinstance(excepcion, json.JSONDecodeError):
         return True
     if isinstance(excepcion, (RespuestaInvalidaIA, ConnectionError, TimeoutError, OSError)):

@@ -206,6 +206,7 @@ def test_dos_pasos_segunda_pasada_reintento_parcial_y_limpieza_temporales(tmp_pa
         ruta_origen=origen,
         ruta_base_work=work,
         ruta_ods_reglas=rules,
+        proveedor_ia="anthropic",
         limpiar_temp_segmentos=True,
     )
     assert cfg.ruta_work == cfg.ruta_auditoria
@@ -229,9 +230,13 @@ def test_dos_pasos_segunda_pasada_reintento_parcial_y_limpieza_temporales(tmp_pa
     # Verifica Paso 2 ejecutado sobre contrato_laboral
     assert data_contrato["contrato_laboral_fecha"] == "20260901"
     assert data_contrato["contrato_laboral_ciudad"] == "BOGOTA"
+    # Trazabilidad de validación de IA presente en el JSON de salida
+    assert data_contrato["ia_validacion"] == {"paso1": {}, "paso2": {}}
     # Verifica segmento 1 persistido con Paso 2 documento_id_tipo='CC'
     assert (carpeta_out / "1_documento_id.json").exists()
-    assert json.loads((carpeta_out / "1_documento_id.json").read_text(encoding="utf-8"))["documento_id_tipo"] == "CC"
+    seg1 = json.loads((carpeta_out / "1_documento_id.json").read_text(encoding="utf-8"))
+    assert seg1["documento_id_tipo"] == "CC"
+    assert seg1["ia_validacion"] == {"paso1": {}, "paso2": {}}
 
     # Los PDFs temporales de segmentos DEBEN haberse eliminado tras verificarse
     assert not any(cfg.ruta_temp_segmentos.rglob("*.pdf"))

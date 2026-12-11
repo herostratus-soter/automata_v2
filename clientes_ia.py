@@ -14,7 +14,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from automata_v2.config import ConfigSistema
 from automata_v2.estado import RespuestaInvalidaIA, escritura_atomica_json, reintentar
@@ -133,6 +133,42 @@ def _extraer_usage_dict(usage_obj: Any) -> dict[str, int]:
     }
 
 
+class ClienteIA(Protocol):
+    """Contrato mínimo que consumen el procesador y el piloto."""
+
+    def invocar_estructurado(
+        self,
+        ruta_archivo: Path,
+        mime_type: str,
+        prompt_usuario: str,
+        sistema_cacheado: str,
+        schema_dict: dict[str, Any],
+        effort: str = "medium",
+        max_tokens: int = 1024,
+        log_context: str = "",
+        unidad: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+    def invocar_con_escalado_fiabilidad(
+        self,
+        ruta_archivo: Path,
+        mime_type: str,
+        prompt_usuario: str,
+        sistema_cacheado: str,
+        schema_dict: dict[str, Any],
+        effort_inicial: str,
+        max_tokens: int,
+        log_context: str = "",
+        unidad: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+    def enviar_batch(self, requests: list[dict[str, Any]]) -> dict[str, Any]: ...
+
+    def estado_batch(self, batch_id: str) -> dict[str, Any]: ...
+
+    def descargar_resultados_batch(self, batch_id: str) -> list[dict[str, Any]]: ...
+
+
 class ClienteAnthropicHaiku:
     """Wrapper limpio de Anthropic Claude Haiku 5.5 para llamadas síncronas y Batch."""
 
@@ -160,6 +196,7 @@ class ClienteAnthropicHaiku:
         schema_dict: dict[str, Any],
         effort: str,
         max_tokens: int,
+        unidad: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         bloque_doc = construir_bloque_archivo(ruta_archivo, mime_type)
         schema_sanitada = sanitar_schema_claude(schema_dict)
@@ -202,6 +239,7 @@ class ClienteAnthropicHaiku:
         effort: str = "medium",
         max_tokens: int = 1024,
         log_context: str = "",
+        unidad: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Ejecuta una llamada síncrona con backoff exponencial."""
 
@@ -216,6 +254,7 @@ class ClienteAnthropicHaiku:
                 schema_dict=schema_dict,
                 effort=effort,
                 max_tokens=max_tokens,
+                unidad=unidad,
             )
             response = self.client.messages.create(**params)
             json_obj = _parse_structured_response(getattr(response, "content", []))
@@ -244,11 +283,12 @@ class ClienteAnthropicHaiku:
         effort_inicial: str,
         max_tokens: int,
         log_context: str = "",
+        unidad: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Llama inicialmente con effort_inicial ('low' o 'medium'); escala a 'high' si fiabilidad < umbral."""
         r1 = self.invocar_estructurado(
             ruta_archivo, mime_type, prompt_usuario, sistema_cacheado, schema_dict,
-            effort=effort_inicial, max_tokens=max_tokens, log_context=log_context,
+            effort=effort_inicial, max_tokens=max_tokens, log_context=log_context, unidad=unidad,
         )
         fiab = float(r1["json_obj"].get("fiabilidad", 1.0) or 0.0)
         if fiab >= self.cfg.fiabilidad_escalado_high or effort_inicial == "high":
@@ -258,7 +298,7 @@ class ClienteAnthropicHaiku:
         log.info(f"  [ESCALADO->HIGH] {context}: fiabilidad={fiab:.2f} < {self.cfg.fiabilidad_escalado_high}")
         r2 = self.invocar_estructurado(
             ruta_archivo, mime_type, prompt_usuario, sistema_cacheado, schema_dict,
-            effort="high", max_tokens=max_tokens, log_context=log_context,
+            effort="high", max_tokens=max_tokens, log_context=log_context, unidad=unidad,
         )
         # Combinar uso/costo de ambas llamadas manteniendo el mejor resultado
         u1, u2 = r1["usage"], r2["usage"]
@@ -329,6 +369,15 @@ class ClienteAnthropicHaiku:
                     "costo_usd": 0.0,
                 })
         return salida
+
+
+def crear_cliente_ia(cfg: ConfigSistema) -> ClienteIA:
+    """Devuelve Anthropic (default) o el adaptador local configurado."""
+    if cfg.proveedor_ia == "local":
+        from automata_v2.cliente_local import ClienteIALocal
+
+        return ClienteIALocal(cfg)
+    return ClienteAnthropicHaiku(cfg)
 
 
 def guardar_estado_batch(ruta_batch_state: Path, data: dict[str, Any]) -> None:

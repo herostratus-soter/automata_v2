@@ -1,5 +1,6 @@
 """Verifica lectura canónica de reglas.ods, sin saneamientos silenciosos."""
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -9,6 +10,7 @@ from automata_v2.catalogo import (
     leer_catalogo_estructurado,
     limpiar_cache_catalogo,
     ods_fila_con_otros_string,
+    ods_string,
     schema_clasificador,
     schema_clasificador_heuristico,
     schema_requisitos,
@@ -165,6 +167,8 @@ def test_ods_fila_con_otros_heuristico_usa_catalogo_canonico(tmp_path: Path):
     ctx = ods_fila_con_otros_string(ruta, 4)
     assert 'tipo_documento: "curso_cultura"' in ctx
     assert 'id_documento 32 — tipo_documento: "otros"' in ctx
+    assert "req" not in ctx and "comentario" not in ctx
+    assert "formato esperado" not in ctx
 
     sch = schema_clasificador_heuristico(ruta, 4)
     assert sch["properties"]["id_documento"]["enum"] == [4, 32]
@@ -226,6 +230,61 @@ def test_sanitar_schema_claude_elimina_properties_no_soportadas():
         "type": "string",
         "pattern": r"^\d+$",
     }
+
+
+def test_prompts_de_clasificacion_excluyen_requisitos(tmp_path: Path):
+    limpiar_cache_catalogo()
+    ruta = _escribir_reglas(
+        tmp_path / "reglas_prompt_test.ods",
+        [
+            {
+                "id documento": 32,
+                "tipo de documento": "otros",
+                "descripcion tipo de documento": "tipo residual",
+                "id_requisito": "otros_comentario",
+                "descripcion requisito": "comentario explicativo del tipo de documento",
+                "output": "string entre comillas \"comentario\"",
+            },
+        ],
+    )
+
+    ctx = ods_string(ruta)
+    assert 'tipo_documento: "otros"' in ctx
+    assert "comentario" not in ctx
+    assert "req1" not in ctx
+    assert "formato esperado" not in ctx
+
+    heur = ods_fila_con_otros_string(ruta, 32)
+    assert "comentario" not in heur
+    assert "req1" not in heur
+
+
+def test_requisito_texto_libre_genera_schema_sin_pattern(tmp_path: Path):
+    limpiar_cache_catalogo()
+    ruta = _escribir_reglas(
+        tmp_path / "reglas_texto_libre.ods",
+        [
+            {
+                "id documento": 32,
+                "tipo de documento": "otros",
+                "descripcion tipo de documento": "tipo residual",
+                "id_requisito": "otros_comentario",
+                "descripcion requisito": "comentario explicativo del tipo de documento",
+                "output": "texto libre",
+            },
+        ],
+    )
+
+    cat, errores = validar_reglas_canonicas(ruta, strict=False)
+    assert not errores
+    req = cat[32]["reqs"][0]
+    assert req["schema"] == {"type": "string"}
+    assert "pattern" not in req["schema"]
+
+    sch = schema_requisitos(cat[32]["reqs"])
+    assert sch is not None
+    prop = sch["properties"]["otros_comentario"]
+    assert "pattern" not in json.dumps(prop)
 
 
 def test_leyenda_canonica_formato_validado_fiel(tmp_path: Path):
