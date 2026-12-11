@@ -1,14 +1,14 @@
 from pathlib import Path
 from typing import Any
 
-from automata_v2.consolidar import leer_carpeta_contratado
-from automata_v2.procesador import _normalizar_ciudad, _validar_evidencia_clasificacion
+from automata_v2.salidas.consolidar import leer_carpeta_contratado
+from automata_v2.proceso.evidencia import normalizar_ciudad, validar_evidencia_clasificacion
 
 
 def test_normalizar_ciudad_mayusculas_sin_tildes():
-    assert _normalizar_ciudad(" Bogotá ") == "BOGOTA"
-    assert _normalizar_ciudad("medellín") == "MEDELLIN"
-    assert _normalizar_ciudad("Cali") == "CALI"
+    assert normalizar_ciudad(" Bogotá ") == "BOGOTA"
+    assert normalizar_ciudad("medellín") == "MEDELLIN"
+    assert normalizar_ciudad("Cali") == "CALI"
 
 
 def test_validar_evidencia_rechaza_texto_de_indice_en_tipo_no_exento():
@@ -20,7 +20,7 @@ def test_validar_evidencia_rechaza_texto_de_indice_en_tipo_no_exento():
         "razon_clasificacion": "certificado real",
     }
     unidad = {"rango_global_inicio": 1, "rango_global_fin": 5}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is True
     assert res["evidencia_real"] is False
     assert "excluida" in res["evidencia_validacion_motivo"]
@@ -35,7 +35,7 @@ def test_validar_evidencia_acepta_checklist_real():
         "razon_clasificacion": "Formato checklist de hojas de vida con casillas SI/N/A para control documental.",
     }
     unidad = {"rango_global_inicio": 1, "rango_global_fin": 5}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is False
     assert res["evidencia_validacion_motivo"] == ""
 
@@ -49,7 +49,7 @@ def test_validar_evidencia_acepta_arl_con_cobertura():
         "razon_clasificacion": "Certificado de afiliación a ARL con estado de cobertura.",
     }
     unidad = {"rango_global_inicio": 1, "rango_global_fin": 2}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is False
 
 
@@ -62,7 +62,7 @@ def test_validar_evidencia_acepta_psicotecnicas_con_tabla():
         "razon_clasificacion": "Informe con tabla de habilidades.",
     }
     unidad = {"rango_global_inicio": 1, "rango_global_fin": 4}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is False
 
 
@@ -75,7 +75,7 @@ def test_validar_evidencia_ignora_razon_con_terminos_excluidos():
         "razon_clasificacion": "contiene tabla de control y casillas de firma",
     }
     unidad = {"rango_global_inicio": 1, "rango_global_fin": 5}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is False
 
 
@@ -88,7 +88,7 @@ def test_validar_evidencia_normaliza_pagina_local_segmento():
         "razon_clasificacion": "documento real",
     }
     unidad = {"rango_global_inicio": 24, "rango_global_fin": 24}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is False
     assert res["pagina_evidencia_local"] == 1
     assert res["pagina_evidencia_global"] == 24
@@ -104,7 +104,7 @@ def test_validar_evidencia_acepta_pagina_texto_real():
         "razon_clasificacion": "contrato real",
     }
     unidad = {"rango_global_inicio": 1, "rango_global_fin": 5}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is False
     assert res["evidencia_real"] is True
 
@@ -120,7 +120,7 @@ def test_validar_evidencia_rechaza_pagina_fuera_de_rango():
         "verificacion_nombre": "SI",
     }
     unidad = {"rango_global_inicio": 1, "rango_global_fin": 5}
-    res = _validar_evidencia_clasificacion(resultado, unidad, {})
+    res = validar_evidencia_clasificacion(resultado, unidad)
     assert res["descartado_por_evidencia"] is True
     assert res["evidencia_real"] is False
     assert res["verificacion_identidad"] == "NO"

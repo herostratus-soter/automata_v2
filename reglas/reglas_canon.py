@@ -9,7 +9,6 @@ Si el archivo está mal redactado o mal construido, se devuelve un reporte de er
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -80,18 +79,19 @@ def _formato_validado_canonico(schema: Any) -> str:
     return "string"
 
 
-def _sanitar_schema_claude(schema: Any) -> Any:
+def sanitar_schema_claude(schema: Any) -> Any:
+    """Quita restricciones que no aplican al tipo (p. ej. pattern/minimum en enteros)."""
     if not isinstance(schema, dict):
         return schema
 
     cleaned = {}
     for key, value in schema.items():
         if key == "items" and isinstance(value, dict):
-            cleaned[key] = _sanitar_schema_claude(value)
+            cleaned[key] = sanitar_schema_claude(value)
         elif key == "properties" and isinstance(value, dict):
-            cleaned[key] = {k: _sanitar_schema_claude(v) for k, v in value.items()}
+            cleaned[key] = {k: sanitar_schema_claude(v) for k, v in value.items()}
         elif key == "anyOf" and isinstance(value, list):
-            cleaned[key] = [_sanitar_schema_claude(x) for x in value]
+            cleaned[key] = [sanitar_schema_claude(x) for x in value]
         else:
             cleaned[key] = value
 
@@ -99,16 +99,10 @@ def _sanitar_schema_claude(schema: Any) -> Any:
     if tipo in {"integer", "number"}:
         for prop in ("pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"):
             cleaned.pop(prop, None)
-    elif tipo not in {"string", "object", "array", "boolean", "null"}:
-        cleaned.pop("pattern", None)
     elif tipo != "string":
         cleaned.pop("pattern", None)
 
     return cleaned
-
-
-def sanitar_schema_claude(schema: dict[str, Any] | Any) -> Any:
-    return _sanitar_schema_claude(schema)
 
 
 def _infer_output_schema(output: str) -> dict[str, Any] | None:
@@ -163,7 +157,7 @@ def _validate_obligatorio(value: Any) -> bool | None:
         return None
     if val in {"SI", "SÍ", "TRUE", "1", "YES"}:
         return True
-    if val in {"NO", "FALSE", "0", "FALSE"}:
+    if val in {"NO", "FALSE", "0"}:
         return False
     return None
 
@@ -315,16 +309,7 @@ def construir_columnas_canonicas(
         for req in catalogo[id_doc]["reqs"]:
             columnas.append(req["id_requisito"])
 
-    # Evitar duplicados silenciosos.
-    if len(columnas) != len(set(columnas)):
-        seen = set()
-        clean: list[str] = []
-        for col in columnas:
-            if col not in seen:
-                clean.append(col)
-                seen.add(col)
-        return clean
-    return columnas
+    return list(dict.fromkeys(columnas))  # sin duplicados, conservando el orden
 
 
 def construir_leyenda_canonica(

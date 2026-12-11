@@ -7,14 +7,13 @@ from pathlib import Path
 import pytest
 
 from automata_v2.config import ConfigSistema
-from automata_v2.estado import (
+from automata_v2.nucleo.estado import (
     EstadoCarpeta,
     EstadoLote,
-    RespuestaInvalidaEstructuraIA,
     matriz_metodos_estados,
     reconciliar_checklists_y_estados,
-    reintentar,
 )
+from automata_v2.nucleo.reintentos import RespuestaInvalidaEstructuraIA, reintentar
 
 
 def test_reintentar_no_repite_errores_de_estructura():
@@ -264,7 +263,7 @@ def test_reconciliar_promueve_unidades_con_resultado_json_valido(tmp_path: Path)
 
 
 def test_procesar_expediente_no_gasta_ia_si_resultado_json_existe(tmp_path: Path, monkeypatch, caplog):
-    import automata_v2.procesador as pr
+    import automata_v2.proceso.lote_sync as pr
 
     monkeypatch.setattr(pr, "generar_checklist_humano_carpeta", lambda *args, **kwargs: None)
 
@@ -317,13 +316,12 @@ def test_procesar_expediente_no_gasta_ia_si_resultado_json_existe(tmp_path: Path
 
 
 def test_procesar_expediente_registra_resumen_de_escalado(tmp_path: Path, monkeypatch, caplog):
-    import automata_v2.procesador as pr
+    import automata_v2.proceso.lote_sync as pr
 
     monkeypatch.setattr(pr, "generar_checklist_humano_carpeta", lambda *args, **kwargs: None)
     monkeypatch.setattr(pr, "reconciliar_subpartes_split", lambda *args, **kwargs: None)
 
-    def fake_ciclo(u, exp, cfg, client, ec, carpeta_salida, lock_salida, contador, lock_contador):
-        contador["escalados"] += 1
+    def fake_ciclo(u, exp, cfg, client, ec, carpeta_salida, lock_salida):
         (Path(carpeta_salida) / "u1.json").write_text('{"ok": true}', encoding="utf-8")
         ec.actualizar_unidad(
             "u1",
@@ -333,7 +331,7 @@ def test_procesar_expediente_registra_resumen_de_escalado(tmp_path: Path, monkey
             json_rel="u1.json",
             sha256_staging=u["sha256_staging"],
         )
-        return {"ok": True, "costo_usd": 0.0, "error": ""}
+        return {"ok": True, "costo_usd": 0.0, "escalado": True}
 
     monkeypatch.setattr(pr, "ciclo_unidad_dos_pasos", fake_ciclo)
 

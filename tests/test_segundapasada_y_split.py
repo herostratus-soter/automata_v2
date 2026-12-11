@@ -8,9 +8,10 @@ import pandas as pd
 import pypdf
 
 from automata_v2.config import cargar_config
-from automata_v2.estado import EstadoCarpeta, EstadoLote
-from automata_v2.preliminar import ejecutar_preliminar
-from automata_v2.procesador import procesar_expediente, reconciliar_subpartes_split
+from automata_v2.nucleo.estado import EstadoCarpeta, EstadoLote
+from automata_v2.preparacion.preliminar import ejecutar_preliminar
+from automata_v2.proceso.lote_sync import procesar_expediente
+from automata_v2.proceso.split import reconciliar_subpartes_split
 
 
 def _escribir_reglas_canonicas(ruta: Path) -> Path:
@@ -66,6 +67,7 @@ class _ClienteFakeDosPasadas:
         effort_inicial: str,
         max_tokens: int,
         log_context: str = "",
+        unidad: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         nombre = ruta_archivo.name
         self.llamadas.append(("paso1", nombre, effort_inicial))
@@ -155,6 +157,7 @@ class _ClienteFakeDosPasadas:
         effort: str = "medium",
         max_tokens: int = 1024,
         log_context: str = "",
+        unidad: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         nombre = ruta_archivo.name
         self.llamadas.append(("paso2_o_seg", nombre, effort))

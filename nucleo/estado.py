@@ -1,21 +1,17 @@
-"""Capa de persistencia atómica, concurrencia segura, reintentos y logs para automata_v2."""
+"""Estados canónicos de carpeta y checklists persistentes (lote y expediente)."""
 
 from __future__ import annotations
 
-import functools
 import json
 import logging
-import os
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from automata_v2.config import ConfigSistema
+from automata_v2.nucleo.persistencia import escritura_atomica_json
 
-
-# -------------------------- LOGGING --------------------------
 
 ESTADOS_CARPETA_CANONICOS = ("PENDIENTE", "EN_PROCESO", "PARCIAL", "COMPLETADO")
 ESTADOS_CARPETA_LEGACY = {
@@ -71,149 +67,6 @@ def normalizar_estado_carpeta(estado: str | None, entrada: dict[str, Any] | None
 def matriz_metodos_estados() -> dict[str, list[str]]:
     """Tabla canonical entre métodos/operaciones y estados de carpeta soportados."""
     return {key: list(value) for key, value in MATRIZ_METODOS_ESTADOS.items()}
-
-
-class AutoFlushFileHandler(logging.FileHandler):
-    """FileHandler con flush inmediato tras cada registro."""
-
-    def emit(self, record: logging.LogRecord) -> None:
-        super().emit(record)
-        self.flush()
-
-
-def configurar_logs(directorio_logs: Path | str) -> logging.Logger:
-    """Configura logger 'automata_v2' hacia directorio_logs/ejecucion.log, errores.log y consola."""
-    directorio_logs = Path(directorio_logs)
-    directorio_logs.mkdir(parents=True, exist_ok=True)
-
-    logger = logging.getLogger("automata_v2")
-    # Reconfigura solo si apunta a un directorio nuevo o no tiene handlers
-    target_dir = str(directorio_logs.resolve())
-    if getattr(logger, "_target_dir", None) == target_dir and logger.handlers:
-        return logger
-
-    for h in list(logger.handlers):
-        logger.removeHandler(h)
-        try:
-            h.close()
-        except Exception:
-            pass
-
-    logger.setLevel(logging.DEBUG)
-    logger.propagate = False
-    logger._target_dir = target_dir  # type: ignore[attr-defined]
-
-    fmt = logging.Formatter(
-        "%(asctime)s | %(levelname)-8s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-
-    h_todo = AutoFlushFileHandler(directorio_logs / "ejecucion.log", encoding="utf-8")
-    h_todo.setLevel(logging.DEBUG)
-    h_todo.setFormatter(fmt)
-
-    h_err = AutoFlushFileHandler(directorio_logs / "errores.log", encoding="utf-8")
-    h_err.setLevel(logging.WARNING)
-    h_err.setFormatter(fmt)
-
-    h_con = logging.StreamHandler()
-    h_con.setLevel(logging.INFO)
-    h_con.setFormatter(fmt)
-
-    logger.addHandler(h_todo)
-    logger.addHandler(h_err)
-    logger.addHandler(h_con)
-    return logger
-
-
-# -------------------------- UTILIDADES ATÓMICAS --------------------------
-
-def escritura_atomica_texto(ruta: Path | str, contenido: str, encoding: str = "utf-8") -> None:
-    ruta = Path(ruta)
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ruta.with_name(f".{ruta.name}.tmp.{os.getpid()}.{threading.get_ident()}")
-    tmp.write_text(contenido, encoding=encoding)
-    os.replace(tmp, ruta)
-
-
-def escritura_atomica_json(ruta: Path | str, data: Any) -> None:
-    escritura_atomica_texto(ruta, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-# -------------------------- REINTENTOS CON BACKOFF --------------------------
-
-class RespuestaInvalidaIA(RuntimeError):
-    """Error transitorio cuando la IA devuelve JSON truncado, vacío o inválido."""
-
-
-class RespuestaInvalidaEstructuraIA(RespuestaInvalidaIA):
-    """JSON de la IA que no cumple el esquema (fallo determinista).
-
-    Con temperature=0.0 repetir la misma petición produce el mismo JSON; por
-    eso no se reintenta con backoff. El cliente local hace un único reintento
-    con un mensaje de corrección explícito antes de rendirse.
-    """
-
-
-_PATRONES_REINTENTABLES = (
-    "429", "500", "502", "503", "504", "529",
-    "rate_limit", "overloaded", "resource_exhausted",
-    "unavailable", "deadline", "timeout", "timed out",
-    "connection", "reset", "broken pipe", "remotedisconnected",
-    "internal", "server_error", "stream", "incomplete", "eof", "truncated",
-)
-
-# Nota: json.JSONDecodeError ya NO bloquea el retry cuando viene de la respuesta de la IA
-_EXCEPCIONES_PERMANENTES = (
-    ValueError,
-    KeyError,
-    TypeError,
-    FileNotFoundError,
-    PermissionError,
-)
-
-
-def _es_reintentable(excepcion: Exception) -> bool:
-    if isinstance(excepcion, RespuestaInvalidaEstructuraIA):
-        return False
-    if isinstance(excepcion, json.JSONDecodeError):
-        return True
-    if isinstance(excepcion, (RespuestaInvalidaIA, ConnectionError, TimeoutError, OSError)):
-        return True
-    if isinstance(excepcion, _EXCEPCIONES_PERMANENTES):
-        return False
-    texto = f"{type(excepcion).__name__} {excepcion}".lower()
-    return any(patron in texto for patron in _PATRONES_REINTENTABLES)
-
-
-def reintentar(max_intentos: int = 5, base_espera: float = 2.0, etiqueta: str = ''):
-    """Decorador con backoff exponencial thread-safe."""
-
-    def decorador(fn):
-        @functools.wraps(fn)
-        def wrapper(*args, **kwargs):
-            logger = logging.getLogger('automata_v2')
-            nombre_fn = etiqueta or fn.__name__
-            for intento in range(1, max_intentos + 1):
-                try:
-                    return fn(*args, **kwargs)
-                except Exception as e:
-                    if not _es_reintentable(e) or intento == max_intentos:
-                        if intento > 1:
-                            logger.error(
-                                f'[ERROR] {nombre_fn} falló definitivamente (intento {intento}/{max_intentos}): {e}'
-                            )
-                        raise
-                    espera = base_espera * (2 ** (intento - 1))
-                    logger.warning(
-                        f'[RETRY] {nombre_fn} intento {intento}/{max_intentos} falló ({type(e).__name__}). '
-                        f'Reintentando en {espera:.1f}s...'
-                    )
-                    time.sleep(espera)
-
-        return wrapper
-
-    return decorador
 
 
 # -------------------------- ESTADO GLOBAL DEL LOTE --------------------------
@@ -529,7 +382,6 @@ def reconciliar_checklists_y_estados(
 class EstadoCarpeta:
     """Checklist interno thread-safe por unidad IA y por segmento individual de compilado."""
 
-
     ARCHIVO = "_estado_carpeta.json"
 
     def __init__(self, carpeta_salida: Path | str):
@@ -589,14 +441,7 @@ class EstadoCarpeta:
         info["segmentacion_error"] = str(info.get("segmentacion_error", ""))[:500]
 
         for seg in info.get("segmentos", {}).values():
-            seg_ok_s = seg.get("ok")
-            if not isinstance(seg_ok_s, bool):
-                seg_ok_s = seg.get("estado") == "COMPLETADO"
-            if seg.get("error"):
-                seg_ok_s = False
-            seg["ok"] = bool(seg_ok_s)
-            seg["estado"] = "COMPLETADO" if seg["ok"] else "PENDIENTE"
-            seg["error"] = str(seg.get("error", ""))[:500]
+            self._normalizar_segmento(seg)
 
         return info != before
 

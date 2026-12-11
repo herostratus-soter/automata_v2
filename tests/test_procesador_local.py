@@ -5,11 +5,8 @@ from pathlib import Path
 import pytest
 
 from automata_v2.config import cargar_config
-from automata_v2.procesador import (
-    _unidad_requiere_vision_local,
-    enviar_siguiente_oleada_batch,
-    recoger_oleada_batch,
-)
+from automata_v2.proceso.lote_batch import enviar_siguiente_oleada_batch, recoger_oleada_batch
+from automata_v2.proceso.lote_sync import _unidad_requiere_vision_local
 
 
 def _cfg(tmp_path: Path, **overrides):

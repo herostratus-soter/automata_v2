@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from automata_v2.catalogo import (
+from automata_v2.reglas.catalogo import (
     id_por_tipo,
     leer_catalogo_estructurado,
     limpiar_cache_catalogo,
@@ -16,7 +16,7 @@ from automata_v2.catalogo import (
     schema_requisitos,
     schema_segmentador,
 )
-from automata_v2.reglas_canon import (
+from automata_v2.reglas.reglas_canon import (
     ReglasInvalidasError,
     construir_report_reglas,
     sanitar_schema_claude,

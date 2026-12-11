@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 
 from automata_v2.config import cargar_config
-from automata_v2.consolidar import consolidar_resultados
-from automata_v2.estado import EstadoLote
+from automata_v2.salidas.consolidar import consolidar_resultados
+from automata_v2.nucleo.estado import EstadoLote
 
 
 def _escribir_reglas_canonicas(ruta: Path) -> Path:

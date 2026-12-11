@@ -1,13 +1,11 @@
-"""Consolidador final de Excel (automata_v2).
+"""Consolidación de los JSON de resultados en el Excel final (una fila por expediente).
 
-Corrige todos los defectos de automata/constructor.py:
-  1. Indexa por expediente_key (jamás colisiona las 3 cédulas duplicadas).
-  2. Descarta artefactos temporales de split ('descartado_por_puente' / 'duplicado_split_de').
-  3. elegir_mejor() prioriza verificación identidad/nombre + fiabilidad + completitud requisitos.
-  4. docs_faltantes_obligatorios evalúa únicamente tipos obligatorios + grupo_exclusion real.
-  5. No inyecta entradas PARCIAL fantasma ni claves de cédula en estado_lote.json;
-     actualiza seguimiento_pre_y_lote.ods de forma limpia.
-  6. Preserva IDs con ceros iniciales como texto sin drift Int64/str.
+  1. Indexa por expediente_key (las cédulas duplicadas no colisionan).
+  2. Ignora artefactos de split y descartes ('descartado_por_puente',
+     'duplicado_split_de', 'descartado_por_evidencia').
+  3. elegir_mejor() prioriza verificación de identidad/nombre + fiabilidad + requisitos completos.
+  4. docs_faltantes_obligatorios evalúa solo tipos obligatorios y grupos de exclusión.
+  5. Conserva los IDs con ceros iniciales como texto.
 """
 
 from __future__ import annotations
@@ -21,25 +19,39 @@ from typing import Any
 
 import pandas as pd
 
-from automata_v2.catalogo import leer_catalogo_estructurado
+from automata_v2.reglas.catalogo import leer_catalogo_estructurado
 from automata_v2.config import ConfigSistema
-from automata_v2.estado import EstadoCarpeta, EstadoLote, normalizar_estado_carpeta, reconciliar_checklists_y_estados
-from automata_v2.reglas_canon import construir_columnas_canonicas, construir_leyenda_canonica
-from automata_v2.humano_ods import generar_checklist_humano_lote
+from automata_v2.nucleo.estado import EstadoLote, normalizar_estado_carpeta, reconciliar_checklists_y_estados
+from automata_v2.nucleo.persistencia import leer_json
+from automata_v2.reglas.reglas_canon import construir_columnas_canonicas, construir_leyenda_canonica
+from automata_v2.salidas.humano_ods import generar_checklist_humano_lote
 
 
 log = logging.getLogger("automata_v2")
 
 
-def construir_columnas(catalogo: dict[int, dict[str, Any]], base_columns: list[str] | None = None) -> list[str]:
-    """Construye columnas canónicas del Excel: base + columnas exactas por id_requisito."""
-    return construir_columnas_canonicas(catalogo, base_columns=base_columns, incluir_sistema=True)
+HOJA_CONTRATADOS = "contratados"
+HOJA_LEYENDA = "leyenda"
 
 
-def construir_leyenda(catalogo: dict[int, dict[str, Any]], base_columns: list[str] | None = None) -> pd.DataFrame:
-    """Construye la leyenda canónica. Cada columna Excel queda trazable a reglas.ods."""
-    columnas = construir_columnas_canonicas(catalogo, base_columns=base_columns, incluir_sistema=True)
-    return construir_leyenda_canonica(catalogo, columnas, base_columns=base_columns)
+def ruta_excel_consolidado(cfg: ConfigSistema) -> Path:
+    return cfg.ruta_salida_excel / f"{cfg.anio}_{cfg.mes}_contratacion_automata.xlsx"
+
+
+def _fila_base(columnas: list[str], key: str, id_sujeto: Any, tipo_id: Any, nombre: Any,
+               asesor: Any, cliente: Any, lote_grupo: Any, ruta_carpeta: Any) -> dict[str, Any]:
+    fila: dict[str, Any] = {col: None for col in columnas}
+    fila.update({
+        "expediente_key": key,
+        "numero de identidad del contratado": str(id_sujeto or ""),
+        "tipo_id": tipo_id,
+        "nombre del contratado": nombre,
+        "asesor": asesor,
+        "cliente": cliente,
+        "lote_grupo": lote_grupo,
+        "ruta_carpeta": ruta_carpeta,
+    })
+    return fila
 
 
 def elegir_mejor(lista_jsons: list[dict[str, Any]], reqs_tipo: list[dict[str, str]] | None = None) -> dict[str, Any]:
@@ -143,15 +155,11 @@ def _procesar_carpeta_consolidacion(
         return None
 
     key = eco_dict.get("expediente_key") or carpeta.name
-    fila: dict[str, Any] = {col: None for col in columnas}
-    fila["expediente_key"] = key
-    fila["numero de identidad del contratado"] = str(eco_dict.get("numero_de_identidad_del_contratado") or "")
-    fila["tipo_id"] = eco_dict.get("tipo_id", "")
-    fila["nombre del contratado"] = eco_dict.get("nombre_del_contratado", "")
-    fila["asesor"] = eco_dict.get("asesor", "")
-    fila["cliente"] = eco_dict.get("cliente", "")
-    fila["lote_grupo"] = eco_dict.get("lote_grupo", "")
-    fila["ruta_carpeta"] = eco_dict.get("ruta_carpeta", "")
+    fila = _fila_base(
+        columnas, key, eco_dict.get("numero_de_identidad_del_contratado"), eco_dict.get("tipo_id", ""),
+        eco_dict.get("nombre_del_contratado", ""), eco_dict.get("asesor", ""), eco_dict.get("cliente", ""),
+        eco_dict.get("lote_grupo", ""), eco_dict.get("ruta_carpeta", ""),
+    )
 
     for id_doc in sorted(catalogo):
         info = catalogo[id_doc]
@@ -181,33 +189,23 @@ def consolidar_resultados(cfg: ConfigSistema, exportar_ods: bool = True) -> dict
     """Consolida JSONs en Excel final por expediente_key y sincroniza con seguimiento .ods."""
     cfg.asegurar_directorios()
     catalogo = leer_catalogo_estructurado(cfg.ruta_ods_reglas)
-    columnas = construir_columnas(catalogo)
-    leyenda = construir_leyenda(catalogo)
+    columnas = construir_columnas_canonicas(catalogo)
+    leyenda = construir_leyenda_canonica(catalogo, columnas)
+    ruta_excel = ruta_excel_consolidado(cfg)
 
-    nombre_excel = f"{cfg.anio}_{cfg.mes}_contratacion_automata.xlsx"
-    ruta_excel = cfg.ruta_salida_excel / nombre_excel
-
-    inventario: dict[str, Any] = {}
-    if cfg.ruta_inventario_json.exists():
-        inventario = json.loads(cfg.ruta_inventario_json.read_text(encoding="utf-8"))
+    inventario: dict[str, Any] = leer_json(cfg.ruta_inventario_json)
     inventario_expedientes = inventario.get("expedientes", {})
 
     filas_existentes: dict[str, dict[str, Any]] = {}
 
     if inventario_expedientes:
         for key, exp in inventario_expedientes.items():
-            fila: dict[str, Any] = {col: None for col in columnas}
-            fila["expediente_key"] = key
-            fila["numero de identidad del contratado"] = str(exp.get("id_sujeto") or "")
-            fila["tipo_id"] = exp.get("tipo_id", "")
-            fila["nombre del contratado"] = exp.get("nombre_sujeto", "")
-            fila["asesor"] = exp.get("asesor", "")
-            fila["cliente"] = exp.get("cliente", "")
-            fila["lote_grupo"] = exp.get("lote_grupo", "")
-            fila["ruta_carpeta"] = exp.get("ruta_relativa", "")
-            filas_existentes[key] = fila
+            filas_existentes[key] = _fila_base(
+                columnas, key, exp.get("id_sujeto"), exp.get("tipo_id", ""), exp.get("nombre_sujeto", ""),
+                exp.get("asesor", ""), exp.get("cliente", ""), exp.get("lote_grupo", ""), exp.get("ruta_relativa", ""),
+            )
     elif ruta_excel.exists():
-        df_prev = pd.read_excel(ruta_excel, sheet_name="contratados", dtype=str)
+        df_prev = pd.read_excel(ruta_excel, sheet_name=HOJA_CONTRATADOS, dtype=str)
         if "expediente_key" in df_prev.columns:
             for _, row in df_prev.iterrows():
                 k = str(row["expediente_key"])
@@ -228,7 +226,6 @@ def consolidar_resultados(cfg: ConfigSistema, exportar_ods: bool = True) -> dict
 
     total_corruptos = 0
     total_faltantes = 0
-    carpetas_con_prob = 0
 
     with ThreadPoolExecutor(max_workers=min(16, max(1, cfg.hilos_preliminar))) as pool:
         futs = {pool.submit(_procesar_carpeta_consolidacion, c, catalogo, columnas): c for c in carpetas}
@@ -240,8 +237,6 @@ def consolidar_resultados(cfg: ConfigSistema, exportar_ods: bool = True) -> dict
             filas_existentes[key] = res["fila"]
             err = res["errores_detalle"]
             falt = res["docs_faltantes"]
-            estado_carpeta = EstadoCarpeta(res["carpeta"])
-            _, fail_u, seg_pend_u, _ = estado_carpeta.resumen()
             total_corruptos += len(err)
             total_faltantes += len(falt)
             estado_lote.registrar_consolidacion(key, err, falt)
@@ -261,10 +256,13 @@ def consolidar_resultados(cfg: ConfigSistema, exportar_ods: bool = True) -> dict
 
     tmp_xlsx = ruta_excel.with_name(f".{ruta_excel.stem}.tmp.{os.getpid()}.xlsx")
     with pd.ExcelWriter(tmp_xlsx, engine="openpyxl") as writer:
-        df.to_excel(writer, sheet_name="contratados", index=False)
-        leyenda.to_excel(writer, sheet_name="leyenda", index=False)
+        df.to_excel(writer, sheet_name=HOJA_CONTRATADOS, index=False)
+        leyenda.to_excel(writer, sheet_name=HOJA_LEYENDA, index=False)
     os.replace(tmp_xlsx, ruta_excel)
-    log.info(f"[CONSOLIDAR] Excel guardado en {ruta_excel} ({len(todas)} expedientes)")
+    log.info(
+        f"[CONSOLIDAR] {len(todas)} expedientes -> {ruta_excel} | con problemas={carpetas_con_prob} "
+        f"jsons_corruptos={total_corruptos} docs_obligatorios_faltantes={total_faltantes}"
+    )
 
     if exportar_ods and inventario:
         generar_checklist_humano_lote(cfg, inventario, estado_lote)

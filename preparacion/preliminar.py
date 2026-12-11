@@ -1,9 +1,5 @@
 """Pre-evaluación determinista de documentos (0 llamadas a IA).
 
-Reemplaza en automata/script.py:
-  patron(), buscar_dir(), desbloquear_pdfs(), get_archivos(), duplicar_temporal(), obtener_id()
-y reemplaza la fase de descubrimiento de automata/inventario.py.
-
 Operaciones sobre copia espejo en staging (NUNCA modifica los originales en RUTA_ORIGEN):
   1. Descubrimiento tolerante de expedientes (CC, PPT/CE/TI/PAS, profundidades 2..4+, .strip()).
   2. Detección binaria por magic bytes (ignora extensiones corruptas o faltantes).
@@ -12,7 +8,7 @@ Operaciones sobre copia espejo en staging (NUNCA modifica los originales en RUTA
   5. Compresión Ghostscript dirigida por percentiles (size>=5MB o >=2MB con >=1MB/pág).
   6. División en 3 partes solapadas [1..P//2], [P//2+1..P], [P//4..P-P//4] (y N>=3 generalizado)
      sobre p98.3+ (>85K tokens o >44 págs o >28MB post-compresión).
-  7. Emisión dual: preliminar_inventario.json + seguimiento_pre_y_lote.ods (4 hojas).
+  7. Emisión: preliminar_inventario.json + checklists humanos .ods.
 """
 
 from __future__ import annotations
@@ -26,8 +22,9 @@ import re
 import shutil
 import subprocess
 import tempfile
-import uuid
+import time
 import zipfile
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -37,8 +34,9 @@ import pypdf
 from PIL import Image, ImageOps
 
 from automata_v2.config import ConfigSistema
-from automata_v2.estado import escritura_atomica_json
-from automata_v2.humano_ods import generar_checklist_humano_lote
+from automata_v2.nucleo.persistencia import escritura_atomica_json
+from automata_v2.nucleo.registro import duracion
+from automata_v2.salidas.humano_ods import generar_checklist_humano_lote
 
 
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
@@ -1015,8 +1013,9 @@ def ejecutar_preliminar(
     solo_carpeta: Path | None = None,
     exportar_ods: bool = True,
 ) -> dict[str, Any]:
-    """Ejecuta toda la fase preliminar (0 llamadas IA) y genera inventario JSON + libro .ods."""
+    """Ejecuta toda la fase preliminar (0 llamadas IA) y genera inventario JSON + checklists .ods."""
     global progreso_preliminar
+    inicio = time.perf_counter()
     cfg.asegurar_directorios()
     log.info(f"[PRELIMINAR] Escaneando origen: {solo_carpeta or cfg.ruta_origen}")
     lista_exp = descubrir_expedientes(cfg.ruta_origen, solo_carpeta=solo_carpeta)
@@ -1028,7 +1027,7 @@ def ejecutar_preliminar(
     progreso_preliminar = ProgresoPreliminar(
         total_carpetas=total_carpetas,
         total_archivos=total_archivos,
-        cada_archivo=getattr(cfg, "progress_cada_archivos", 1),
+        cada_archivo=cfg.progress_cada_archivos,
     )
 
     if total_carpetas <= 1 or cfg.hilos_preliminar <= 1:
@@ -1085,6 +1084,18 @@ def ejecutar_preliminar(
 
     escritura_atomica_json(cfg.ruta_inventario_json, inventario)
     log.info(f"[PRELIMINAR] Inventario guardado: {cfg.ruta_inventario_json}")
+
+    estados = Counter(
+        a.get("estado_preliminar", "")
+        for exp in expedientes_dict.values()
+        for a in exp.get("archivos_originales", [])
+    )
+    unidades = sum(len(exp.get("unidades_ia", [])) for exp in expedientes_dict.values())
+    log.info(
+        f"[RESUMEN] preliminar: {total_carpetas} carpetas, {sum(estados.values())} archivos -> "
+        f"{unidades} unidades para IA en {duracion(time.perf_counter() - inicio)} | "
+        + ", ".join(f"{estado}={n}" for estado, n in estados.most_common())
+    )
 
     if exportar_ods:
         log.info(f"[PRELIMINAR] Checklist humano .ods generado: {inventario['checklist_humano']}")

@@ -6,7 +6,7 @@ import pypdf
 import pytest
 
 from automata_v2.config import cargar_config
-from automata_v2.documento_local import (
+from automata_v2.ia.documento_local import (
     DocumentoLocalError,
     DocumentoPreparado,
     PaginaPreparada,

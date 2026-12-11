@@ -5,10 +5,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from automata_v2.cliente_local import ClienteIALocal
-from automata_v2.clientes_ia import crear_cliente_ia
+from automata_v2.ia.cliente_local import ClienteIALocal
+from automata_v2.ia.fabrica import crear_cliente_ia
 from automata_v2.config import cargar_config
-from automata_v2.estado import RespuestaInvalidaEstructuraIA, RespuestaInvalidaIA
+from automata_v2.nucleo.reintentos import RespuestaInvalidaEstructuraIA, RespuestaInvalidaIA
 
 
 def _cfg(tmp_path: Path, **overrides):

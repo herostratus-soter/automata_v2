@@ -1,123 +1,79 @@
-# `automata_v2` — Verificador Documental Modular (`claude-haiku-5-5` / Qwen4 local)
+# `automata_v2` — auditoría documental de expedientes de contratación
 
-Sistema de pre-evaluación binaria y auditoría documental con flujo **en dos pasos por documento**, **segunda pasada para compilados**, seguimiento humano en **`.ods`** y separación estricta de rutas auxiliares fuera de GitHub.
+Revisa carpetas de contratación (un expediente por persona), identifica con IA qué documento es cada archivo, verifica que pertenezca a la persona y extrae los datos que piden las reglas. Produce un Excel consolidado y una hoja de auditoría con los documentos que le faltan a cada expediente.
 
----
+La IA puede ser **local** (Qwen4 servido por Strata, sin costo por token) o **en la nube** (Claude Haiku 5.5). Los dos proveedores usan las mismas instrucciones, los mismos esquemas y las mismas comprobaciones de calidad.
 
-## Estructura e Higiene para GitHub
+**Documentación completa: [GUIA_DE_USO.md](GUIA_DE_USO.md).**
 
-- **`automata_v2/`** *(código limpio versionable)*: no guarda PDFs, salidas JSON, excels ni credenciales (protegido por [`.gitignore`](.gitignore)).
-- **`../work_automata_v2/`** *(ruta externa configurable desde `config.py`)*:
-  - `reglas.ods`: fuente canónica, ubicada en la raíz de `work_automata_v2/`.
-  - `<nombre_del_origen>/`: subcarpeta de auditoría creada con el mismo nombre de la carpeta origen.
-    - `staging_preparados/`: copias duplicadas, reparadas, desbloqueadas, comprimidas y divididas. El origen jamás se modifica.
-    - `temp_segmentos/`: trozos PDF **temporales** de compilados (**se borran automáticamente** en `finally` al verificar cada segmento).
-    - `salida_json/`: resultados **persistentes** (`{id}_{tipo}.json`, `0_ecumenico.json`, `_estado_carpeta.json`, `estado_lote.json`).
-    - `salida_excel/`: `<ANIO>_<MES>_contratacion_automata.xlsx` y `seguimiento_pre_y_lote.ods`.
-    - `logs/`: `ejecucion.log` y `errores.log`.
-
----
-
-## Instalación y Configuración Rápida
-
-Entorno Python verificado (`automata_liz`) y requisitos:
+## Inicio rápido
 
 ```bash
-pip install -r automata_v2/requirements.txt
+source /mnt/terabyte/desarrollo/vm-containers-envs/envs/automata_liz/bin/activate
+cd automata_v2
+pip install -r requirements.txt        # solo la primera vez
+cp config.example.py config.py         # solo la primera vez; luego completar rutas y proveedor
 ```
 
-Toda la configuración vive en un único archivo: **`automata_v2/config.py`** (excluido por `.gitignore` porque contiene la API key). No hay `.env`, ni variables de entorno, ni flags de configuración en la CLI: rutas, proveedor, credenciales y concurrencia se cambian editando `config.py`.
-
-```python
-# Dentro de config.py:
-anthropic_api_key = "sk-ant-..."
-ruta_origen = Path("/ruta/al/lote")            # carpeta origen (read-only)
-ruta_base_work = Path("/ruta/externa/work_automata_v2")
-proveedor_ia = "local"                          # o "anthropic"
-max_costo_usd = 0.0                             # 0 = sin límite
-```
-
-Validar `reglas.ods` como fuente canónica sin saneamientos silenciosos:
+Toda la configuración vive en **`config.py`**: rutas, proveedor de IA, credenciales y concurrencia. No hay `.env`, variables de entorno ni opciones de configuración en la línea de comandos. `config.py` está ignorado por Git porque contiene la API key.
 
 ```bash
-python -m automata_v2.main validar-reglas
+python main.py validar-reglas     # revisa reglas.ods
+python main.py preliminar         # prepara archivos e inventario (sin IA)
+python main.py sync               # audita con IA; se puede interrumpir y relanzar
+python main.py consolidar         # Excel consolidado
+python main.py auditoria          # .ods con la hoja BASE 1
 ```
 
----
-
-## Uso CLI
-
-Desde la raíz del proyecto (`/mnt/terabyte/desarrollo/tmp_automatizacion`):
-
-### 1. Ejecutar solo pre-evaluación + tablero `.ods` (`$0` de IA)
-Descubre expedientes (`CC`, `PPT`, profundidades `2..4+`), detecta por *magic bytes*, repara cabeceras, desbloquea PDFs en staging, convierte `HEIC`/`Office`, comprime con Ghostscript (`>= 5 MB` o `>= 2 MB` con `>= 1 MB/pág`), divide en 3 partes solapadas (`1..P//2`, `P//2+1..P`, `P//4..P-P//4` sobre `>85K` tok / `>44p` / `>28MB`) y genera `seguimiento_pre_y_lote.ods`:
+Probar todo el recorrido sobre una sola carpeta:
 
 ```bash
-python -m automata_v2.main preliminar
+python main.py piloto --carpeta "/ruta/al/expediente"
 ```
 
-Solo sobre una carpeta puntual:
+## Comandos
+
+| Comando | Qué hace | Usa IA |
+|---|---|:-:|
+| `validar-reglas [--full]` | Valida `reglas.ods` sin corregir nada en silencio | – |
+| `preliminar [--solo-carpeta RUTA] [--no-ods]` | Descubre expedientes, sanea, comprime y divide archivos; genera el inventario | – |
+| `sync [--modo pendientes\|reintentar\|todos] [--solo-carpeta RUTA]` | Audita en modo síncrono (local o nube) | ✔ |
+| `batch-enviar [--dry-run] [--solo-carpeta RUTA]` | Envía la siguiente oleada a Message Batches (nube, −50 %) | ✔ |
+| `batch-recoger [--esperar] [--intervalo N]` | Descarga y aplica los resultados del batch | ✔ |
+| `consolidar` | Genera `<ANIO>_<MES>_contratacion_automata.xlsx` | – |
+| `auditoria` | Genera `<ANIO>-<MES>-AUDITORIA_automata.ods` (hoja `BASE 1`) desde el consolidado | – |
+| `piloto --carpeta RUTA [--sin-consolidar]` | Preliminar + IA + consolidar + auditoría sobre una carpeta | ✔ |
+| `estados` | Tabla de estados de carpeta y qué procesa cada modo | – |
+
+## Dónde queda cada cosa
+
+El código no guarda documentos, salidas ni credenciales. Todo se escribe en la carpeta de trabajo definida en `config.py`, dentro de una subcarpeta con el nombre del origen; la carpeta origen nunca se modifica.
+
+```
+<ruta_base_work>/<nombre del origen>/
+├── preliminar_inventario.json
+├── staging_preparados/        copias saneadas de los archivos
+├── salida_json/               un JSON por documento + estados + checklists humanos
+├── salida_excel/              consolidado .xlsx y auditoría .ods
+└── logs/                      ejecucion.log y errores.log
+```
+
+## Código
+
+```
+main.py          comandos
+config.py        configuración (plantilla: config.example.py)
+nucleo/          estados, persistencia, reintentos y logs
+reglas/          lectura de reglas.ods, esquemas e instrucciones para la IA
+preparacion/     fase preliminar
+ia/              clientes de IA (base común, nube y local)
+proceso/         dos pasos por documento, compilados, modo sync y modo batch
+salidas/         consolidado, hoja BASE 1 y checklists humanos
+tests/           pruebas (no llaman a la IA)
+```
+
+Pruebas, desde la carpeta que contiene a `automata_v2`:
 
 ```bash
-python -m automata_v2.main preliminar --solo-carpeta "ARCHIVO_2026-09/DANIELA LOPEZ/PAYJOY COLOMBIA S.A.S/84450600 DE LEON ROMERO JAVIER ENRIQUE"
-```
-
-### 2. Piloto controlado en 1 carpeta defectuosa (ideal para presupuesto de `$5`)
-Corre `preliminar` + IA en dos pasos (`sync`) + `consolidar` únicamente sobre una carpeta (~`$0.03–$0.06 USD`):
-
-```bash
-python -m automata_v2.main piloto --carpeta "ARCHIVO_2026-09/DANIELA LOPEZ/PAYJOY COLOMBIA S.A.S/84450600 DE LEON ROMERO JAVIER ENRIQUE"
-```
-
-### 3. Ejecución masiva recomendada (Batch API `-50%` + Prompt Cache `-90%`)
-Ejecuta por oleadas (`paso1` -> `paso2 / segmentar` -> `segmentos`) con seguimiento resumible:
-
-```bash
-python -m automata_v2.main batch-enviar
-python -m automata_v2.main batch-recoger --esperar
-# Repetir hasta que batch-enviar informe {"oleada": "completo"}
-python -m automata_v2.main consolidar
-```
-
-### 4. Ejecución síncrona y reintentos
-
-```bash
-python -m automata_v2.main sync --modo pendientes
-python -m automata_v2.main sync --modo reintentar
-python -m automata_v2.main consolidar
-```
-
----
-
-## Proveedor Local Qwen4 (opt-in)
-
-El flujo también puede usar el servidor local **Strata/Qwen4** (`http://127.0.0.1:21847/v1`) en lugar de Anthropic. En local no hay Batch API ni costo por token. Se activa en `config.py`:
-
-```python
-# Dentro de config.py:
-proveedor_ia = "local"
-url_base_local = "http://127.0.0.1:21847/v1"
-modelo_local = "qwen4-35b-a3b-ud-q6_k_xl"
-local_modo_pdf = "auto"
-local_pdf_dpi = 150
-local_vision_tokens = 1024
-local_thinking = "off"
-hilos_ia_local = 2   # debe coincidir con el --parallel con que se lanzó el servidor
-```
-
-Ejecución simple (sin flags de configuración):
-
-```bash
-python -m automata_v2.main sync --modo pendientes
-python -m automata_v2.main piloto --carpeta "RUTA/CARPETA"
-```
-
-Estrategia de PDFs: `auto` envía texto y solo renderiza páginas sin texto; `completo` envía texto + imagen de todas las páginas; `texto` exige texto en todas; `imagen` omite el texto embebido. El proveedor local **no acepta** `document`: solo texto e imágenes (`image_url`). Antes de usar escaneos hay que habilitar visión en Strata (`--vision gpu`, recomendado si queda VRAM libre para la torre visual BF16 de ~900 MB; o `--vision cpu`) y verificar que `/v1/status` reporte `vision.enabled=true` y `vision.available=true`. El límite por imagen del servidor (`vision.max_tokens` en el config de Strata, default 300 en CPU y 1024 en GPU) conviene estar en 1024 para escaneos legibles: editarlo en `~/.local/share/strata/install/strata-<modelo>.json` y relanzar (el setup lo conserva al ser distinto del default); `local_vision_tokens` (config.py) solo afecta la estimación de contexto del lado cliente. Los comandos `batch-*` se rechazan en local; usar `sync`/`piloto`.
-
----
-
-## Pruebas Automatizadas (`$0` costo IA)
-
-```bash
-pytest -v automata_v2/tests/
+python -m pytest -q automata_v2/tests
 ```

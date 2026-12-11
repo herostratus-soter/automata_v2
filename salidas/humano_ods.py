@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 from pathlib import Path
@@ -10,9 +9,10 @@ from typing import Any
 
 import pandas as pd
 
-from automata_v2.catalogo import leer_catalogo_estructurado
+from automata_v2.reglas.catalogo import leer_catalogo_estructurado
 from automata_v2.config import ConfigSistema
-from automata_v2.estado import EstadoCarpeta, EstadoLote, normalizar_estado_carpeta
+from automata_v2.nucleo.estado import EstadoCarpeta, EstadoLote, normalizar_estado_carpeta
+from automata_v2.nucleo.persistencia import leer_json
 
 
 _HUMAN_ODS_LOCK = threading.RLock()
@@ -26,10 +26,7 @@ def _join(vals: list[str]) -> str:
 
 
 def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(Path(path).read_text(encoding='utf-8'))
-    except Exception:
-        return {}
+    data = leer_json(path)
     return data if isinstance(data, dict) else {}
 
 

@@ -1,8 +1,8 @@
-# Credenciales y configuraciones privadas locales
+# Credenciales y configuración real (config.py contiene la API key; se versiona config.example.py)
+config.py
 .env
 .env.*
 !.env.example
-config_local.py
 
 # Salidas, staging, archivos temporales y logs (por si se apuntan dentro del repo)
 work_automata_v2/
@@ -23,7 +23,6 @@ batch_state.json
 # Documentos, planillas generadas y multimedia
 *.xlsx
 *.ods
-!work_automata_v2/ARCHIVO_2026-09/reglas.ods
 *.pdf
 *.jpg
 *.jpeg
@@ -41,4 +40,3 @@ __pycache__/
 .pytest_cache/
 .coverage
 htmlcov/
-config.py

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from automata_v2.clientes_ia import ClienteAnthropicHaiku
+from automata_v2.ia.cliente_anthropic import ClienteAnthropicHaiku
 from automata_v2.config import cargar_config
 
 

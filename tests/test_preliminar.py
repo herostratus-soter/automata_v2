@@ -10,7 +10,7 @@ from pypdf.generic import DictionaryObject, NameObject, NumberObject, StreamObje
 from PIL import Image
 
 from automata_v2.config import cargar_config
-from automata_v2.preliminar import (
+from automata_v2.preparacion.preliminar import (
     calcular_rangos_division,
     descubrir_expedientes,
     detectar_magic,
@@ -237,7 +237,7 @@ def test_compresion_ghostscript_real_conserva_paginas(tmp_path: Path):
 
 
 def test_preliminar_progreso_archivo(tmp_path: Path, monkeypatch) -> None:
-    import automata_v2.preliminar as preliminar_mod
+    import automata_v2.preparacion.preliminar as preliminar_mod
 
     origen = tmp_path / "origen"
     base_work = tmp_path / "work"
